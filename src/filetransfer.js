@@ -228,7 +228,7 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
     if (typeof shouldAccept === 'function') {
       let accept = false;
       try {
-        accept = await shouldAccept({ id, from, files, total: msg.total || 0, name: displayName });
+        accept = await shouldAccept({ id, from, files, count: files.length, total: msg.total || 0, name: displayName });
       } catch {
         accept = false;
       }
@@ -325,6 +325,18 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
     if (!job) return;
     job.chain = (job.chain || Promise.resolve())
       .then(async () => {
+        // 如果批次末尾有 0 字节空文件，确保它们也被创建落盘
+        while (job.index < job.files.length) {
+          const cur = job.files[job.index];
+          if (cur && Number(cur.size) === 0) {
+            if (!job.fd) await openCurrent(job);
+            if (job.fd) { await job.fd.close(); job.fd = null; }
+            job.index += 1;
+            job.curWritten = 0;
+          } else {
+            break;
+          }
+        }
         job.finished = true;
         try { if (job.fd) await job.fd.close(); } catch { /* ignore */ }
         incoming.delete(msg.id);

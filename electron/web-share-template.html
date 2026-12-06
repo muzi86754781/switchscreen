@@ -88,6 +88,49 @@
     }
     .btn:hover { background: var(--primary-hover); }
     .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .m-text-actions {
+      display: flex;
+      gap: 10px;
+      align-items: stretch;
+    }
+    .btn-secondary {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: var(--text);
+    }
+    .btn-secondary:hover { background: rgba(255, 255, 255, 0.14); }
+    .btn-secondary:active { background: rgba(255, 255, 255, 0.2); }
+    .m-text-actions .btn-secondary {
+      flex: 0 0 auto;
+      width: auto;
+      min-width: 96px;
+      padding: 12px 16px;
+      white-space: nowrap;
+    }
+    .m-text-actions #sendTextBtn {
+      flex: 1 1 auto;
+      width: auto;
+    }
+    .btn-dl-all-mini {
+      appearance: none;
+      background: rgba(59, 130, 246, 0.18);
+      border: 1px solid rgba(59, 130, 246, 0.42);
+      color: #93c5fd;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      white-space: nowrap;
+    }
+    .btn-dl-all-mini:active {
+      background: rgba(59, 130, 246, 0.32);
+      color: #fff;
+    }
     .upload-box {
       border: 2px dashed rgba(255, 255, 255, 0.18);
       border-radius: 12px;
@@ -525,7 +568,10 @@
       <!-- 选项卡 2：发送文本 -->
       <div id="mPaneText" style="display: none;">
         <textarea id="textInput" placeholder="输入文字，点击发送即可送达目标设备…"></textarea>
-        <button class="btn" id="sendTextBtn">发送文字</button>
+        <div class="m-text-actions">
+          <button type="button" class="btn btn-secondary" id="pasteTextBtn">📋 粘贴</button>
+          <button type="button" class="btn" id="sendTextBtn">发送文字</button>
+        </div>
       </div>
     </div>
 
@@ -535,8 +581,9 @@
         <div class="card-title-left">
           <span>📥 接收记录（文件与文本）</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 6px;">
           <span class="live-tag">● 实时同步</span>
+          <a class="btn-dl-all-mini" id="mDownloadAllBtn" style="display: none;" href="#" download>⬇️ 全部下载</a>
           <button type="button" class="btn-ghost-mini" id="mClearRecvBtn" title="清空手机上的接收记录">清空</button>
         </div>
       </div>
@@ -872,9 +919,55 @@
         var files = Array.from(e.target.files || []);
         if (!files.length) return;
         if (progressBar) progressBar.style.display = 'block';
+        if (progressFill) progressFill.style.width = '0%';
         var targetVal = (mTargetSelect && mTargetSelect.value) || 'all';
         var targetName = (mTargetSelect && mTargetSelect.options[mTargetSelect.selectedIndex]) ? mTargetSelect.options[mTargetSelect.selectedIndex].text : '';
 
+        var batchId = 'b_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+        var totalBytes = 0;
+        var fileMeta = [];
+        for (var m = 0; m < files.length; m++) {
+          totalBytes += (files[m].size || 0);
+          fileMeta.push({ name: files[m].name, size: files[m].size || 0 });
+        }
+
+        // 先发起一次批次预确认：电脑端只弹一次「全部接收 / 取消」，避免逐个点击接收
+        try {
+          showToast(files.length > 1
+            ? ('等待电脑端确认接收（共 ' + files.length + ' 个文件）…')
+            : ('等待电脑端确认接收: ' + files[0].name));
+          var offerRes = await fetch('/api/upload-offer', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              batchId: batchId,
+              files: fileMeta,
+              totalSize: totalBytes,
+              cid: myClientId,
+              deviceName: myDeviceName,
+              target: targetVal,
+              targetName: targetName
+            })
+          });
+          var offerData = {};
+          try { offerData = await offerRes.json(); } catch (err) {}
+          if (!offerRes.ok || offerData.ok === false || offerData.accepted === false) {
+            showToast(offerData.error || '电脑端已取消/拒绝接收');
+            if (progressBar) progressBar.style.display = 'none';
+            if (progressFill) progressFill.style.width = '0%';
+            fileInput.value = '';
+            return;
+          }
+        } catch (err) {
+          showToast('发送请求失败，请检查 Wi-Fi 连接');
+          if (progressBar) progressBar.style.display = 'none';
+          if (progressFill) progressFill.style.width = '0%';
+          fileInput.value = '';
+          return;
+        }
+
+        var uploadedBytes = 0;
+        var okCount = 0;
         for (var i = 0; i < files.length; i++) {
           var file = files[i];
           try {
@@ -885,11 +978,16 @@
                         '&cid=' + encodeURIComponent(myClientId) +
                         '&deviceName=' + encodeURIComponent(myDeviceName) +
                         '&target=' + encodeURIComponent(targetVal) +
-                        '&targetName=' + encodeURIComponent(targetName);
+                        '&targetName=' + encodeURIComponent(targetName) +
+                        '&batchId=' + encodeURIComponent(batchId) +
+                        '&batchIndex=' + i +
+                        '&batchTotal=' + files.length;
               xhr.open('POST', url, true);
               xhr.upload.onprogress = function(ev) {
                 if (ev.lengthComputable && progressFill) {
-                  var percent = Math.round((ev.loaded / ev.total) * 100);
+                  var percent = totalBytes > 0
+                    ? Math.min(100, Math.round(((uploadedBytes + ev.loaded) / totalBytes) * 100))
+                    : Math.round((ev.loaded / ev.total) * 100);
                   progressFill.style.width = percent + '%';
                 }
               };
@@ -907,6 +1005,8 @@
               xhr.onerror = function() { reject(new Error('网络中断')); };
               xhr.send(file);
             });
+            uploadedBytes += (file.size || 0);
+            okCount += 1;
           } catch (err) {
             showToast(err.message || ('上传失败: ' + file.name));
           }
@@ -914,14 +1014,86 @@
         if (progressBar) progressBar.style.display = 'none';
         if (progressFill) progressFill.style.width = '0%';
         fileInput.value = '';
-        showToast('传输完毕！');
+        if (okCount === files.length) {
+          showToast(files.length > 1 ? ('全部 ' + okCount + ' 个文件传输完毕！') : '传输完毕！');
+        } else if (okCount > 0) {
+          showToast('已完成 ' + okCount + '/' + files.length + ' 个文件');
+        }
         pollPcContent();
       });
     }
 
-    // 发送文字
+    // 粘贴剪贴板内容到文本框
     var textInput = document.getElementById('textInput');
+    var pasteTextBtn = document.getElementById('pasteTextBtn');
     var sendTextBtn = document.getElementById('sendTextBtn');
+    var textInputInteracted = false;
+
+    if (textInput) {
+      textInput.addEventListener('focus', function() { textInputInteracted = true; });
+    }
+
+    function insertTextToInput(clipText) {
+      if (!textInput) return;
+      var val = textInput.value || '';
+      if (!val) {
+        textInput.value = clipText;
+        textInput.focus();
+        textInput.selectionStart = textInput.selectionEnd = clipText.length;
+      } else {
+        var start = textInputInteracted && typeof textInput.selectionStart === 'number' ? textInput.selectionStart : val.length;
+        var end = textInputInteracted && typeof textInput.selectionEnd === 'number' ? textInput.selectionEnd : val.length;
+        textInput.value = val.slice(0, start) + clipText + val.slice(end);
+        textInput.focus();
+        var pos = start + clipText.length;
+        textInput.selectionStart = textInput.selectionEnd = pos;
+      }
+      textInputInteracted = true;
+    }
+
+    if (pasteTextBtn && textInput) {
+      pasteTextBtn.addEventListener('click', async function() {
+        // 1. 优先使用现代 Clipboard API 直接读取剪贴板
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          try {
+            var clipText = await navigator.clipboard.readText();
+            if (clipText) {
+              insertTextToInput(clipText);
+              showToast('已粘贴剪贴板内容');
+            } else {
+              textInput.focus();
+              showToast('剪贴板中暂无文字内容');
+            }
+            return;
+          } catch (e) {
+            // 非 HTTPS 局域网地址或未授权时继续走兜底
+          }
+        }
+
+        // 2. 兜底尝试 execCommand('paste')
+        var beforeVal = textInput.value;
+        textInput.focus();
+        var pastedByCmd = false;
+        try {
+          if (document.execCommand && document.execCommand('paste')) {
+            pastedByCmd = textInput.value !== beforeVal;
+          }
+        } catch (e) {}
+
+        if (pastedByCmd) {
+          showToast('已粘贴剪贴板内容');
+        } else {
+          // HTTP 局域网页面被浏览器安全策略禁止脚本读剪贴板时，自动聚焦输入框方便一键粘贴
+          try {
+            var len = (textInput.value || '').length;
+            textInput.setSelectionRange(len, len);
+          } catch (e) {}
+          showToast('浏览器限制 HTTP 直接读取剪贴板，请直接点键盘/输入框粘贴');
+        }
+      });
+    }
+
+    // 发送文字
     if (sendTextBtn && textInput) {
       sendTextBtn.addEventListener('click', async function() {
         var text = textInput.value.trim();
@@ -959,12 +1131,24 @@
 
     // 接收记录管理（统一单行展示）
     var recvList = document.getElementById('recvList');
+    var mDownloadAllBtn = document.getElementById('mDownloadAllBtn');
     var receivedMap = new Map();
     var initialPoll = true;
 
     function renderReceivedList() {
       if (!recvList) return;
       var items = Array.from(receivedMap.values()).sort(function(a, b) { return b.at - a.at; });
+      if (mDownloadAllBtn) {
+        var fileIds = items.filter(function(it) { return it.type === 'file'; }).map(function(it) { return it.id; });
+        if (fileIds.length >= 2) {
+          mDownloadAllBtn.href = '/api/download-batch?ids=' + encodeURIComponent(fileIds.join(','));
+          mDownloadAllBtn.setAttribute('download', 'SwitchScreen_' + fileIds.length + '个文件.zip');
+          mDownloadAllBtn.innerText = '⬇️ 全部下载(' + fileIds.length + ')';
+          mDownloadAllBtn.style.display = 'inline-flex';
+        } else {
+          mDownloadAllBtn.style.display = 'none';
+        }
+      }
       if (items.length === 0) {
         recvList.innerHTML = '<div class="recv-empty">暂无接收记录（电脑或其它手机发送后在此显示）</div>';
         return;

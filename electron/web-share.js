@@ -27,6 +27,174 @@ const sharedFilesToPhone = new Map();
 let sharedTextToPhone = null;
 const sharedTextsList = [];
 const activeClients = new Map();
+const uploadBatches = new Map(); // batchId -> { accepted, totalCount, receivedCount, totalSize, deviceName, target, targetName, createdAt }
+
+// CRC32 查表（用于纯 Node.js 零依赖流式 ZIP 打包下载）
+const CRC32_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    }
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32Update(crc, buf) {
+  let c = crc ^ 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function dosDateTime(date) {
+  const d = date || new Date();
+  const year = Math.max(1980, d.getFullYear());
+  const dosTime = ((d.getHours() & 0x1f) << 11) | ((d.getMinutes() & 0x3f) << 5) | ((d.getSeconds() >> 1) & 0x1f);
+  const dosDate = (((year - 1980) & 0x7f) << 9) | (((d.getMonth() + 1) & 0x0f) << 5) | (d.getDate() & 0x1f);
+  return { dosTime, dosDate };
+}
+
+function cleanupExpiredBatches() {
+  const now = Date.now();
+  for (const [bid, b] of uploadBatches.entries()) {
+    if (now - (b.createdAt || 0) > 30 * 60 * 1000) {
+      uploadBatches.delete(bid);
+    }
+  }
+}
+
+async function streamZipFiles(res, items, zipFilename) {
+  const usedNames = new Set();
+  const dedupeName = (name) => {
+    let clean = sanitizeFilename(name);
+    if (!usedNames.has(clean)) {
+      usedNames.add(clean);
+      return clean;
+    }
+    const ext = path.extname(clean);
+    const base = path.basename(clean, ext);
+    let idx = 1;
+    while (usedNames.has(`${base} (${idx})${ext}`)) idx++;
+    const finalName = `${base} (${idx})${ext}`;
+    usedNames.add(finalName);
+    return finalName;
+  };
+
+  res.writeHead(200, {
+    'Content-Type': 'application/zip',
+    'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(zipFilename)}`
+  });
+
+  const writeChunk = (buf) => new Promise((resolve, reject) => {
+    if (res.destroyed) return reject(new Error('client disconnected'));
+    const ok = res.write(buf);
+    if (ok) resolve();
+    else res.once('drain', resolve);
+  });
+
+  const entries = [];
+  let offset = 0;
+
+  for (const item of items) {
+    if (!item.originalPath || !fs.existsSync(item.originalPath)) continue;
+    let st;
+    try { st = fs.statSync(item.originalPath); } catch { continue; }
+    if (!st.isFile()) continue;
+
+    const entryName = dedupeName(item.name || path.basename(item.originalPath));
+    const nameBuf = Buffer.from(entryName, 'utf8');
+    const { dosTime, dosDate } = dosDateTime(st.mtime);
+    const localHeaderOffset = offset;
+
+    // Local File Header (flags = 0x0808: bit 3 Data Descriptor + bit 11 UTF-8)
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0);
+    lfh.writeUInt16LE(20, 4);
+    lfh.writeUInt16LE(0x0808, 6);
+    lfh.writeUInt16LE(0, 8); // STORE
+    lfh.writeUInt16LE(dosTime, 10);
+    lfh.writeUInt16LE(dosDate, 12);
+    lfh.writeUInt32LE(0, 14); // crc32 in descriptor
+    lfh.writeUInt32LE(0, 18); // compSize in descriptor
+    lfh.writeUInt32LE(0, 22); // uncompSize in descriptor
+    lfh.writeUInt16LE(nameBuf.length, 26);
+    lfh.writeUInt16LE(0, 28);
+
+    await writeChunk(lfh);
+    await writeChunk(nameBuf);
+    offset += lfh.length + nameBuf.length;
+
+    let crc = 0;
+    let size = 0;
+    await new Promise((resolve, reject) => {
+      const rs = fs.createReadStream(item.originalPath);
+      rs.on('data', (chunk) => {
+        crc = crc32Update(crc, chunk);
+        size += chunk.length;
+        if (!res.write(chunk)) {
+          rs.pause();
+          res.once('drain', () => rs.resume());
+        }
+      });
+      rs.on('end', resolve);
+      rs.on('error', reject);
+    });
+    offset += size;
+
+    // Data Descriptor (16 bytes)
+    const dd = Buffer.alloc(16);
+    dd.writeUInt32LE(0x08074b50, 0);
+    dd.writeUInt32LE(crc >>> 0, 4);
+    dd.writeUInt32LE(size >>> 0, 8);
+    dd.writeUInt32LE(size >>> 0, 12);
+    await writeChunk(dd);
+    offset += dd.length;
+
+    entries.push({ nameBuf, dosTime, dosDate, crc: crc >>> 0, size: size >>> 0, localHeaderOffset });
+  }
+
+  const cdStart = offset;
+  for (const e of entries) {
+    const cdh = Buffer.alloc(46);
+    cdh.writeUInt32LE(0x02014b50, 0);
+    cdh.writeUInt16LE(20, 4); // version made by
+    cdh.writeUInt16LE(20, 6); // version needed
+    cdh.writeUInt16LE(0x0808, 8);
+    cdh.writeUInt16LE(0, 10); // STORE
+    cdh.writeUInt16LE(e.dosTime, 12);
+    cdh.writeUInt16LE(e.dosDate, 14);
+    cdh.writeUInt32LE(e.crc, 16);
+    cdh.writeUInt32LE(e.size, 20);
+    cdh.writeUInt32LE(e.size, 24);
+    cdh.writeUInt16LE(e.nameBuf.length, 28);
+    cdh.writeUInt16LE(0, 30);
+    cdh.writeUInt16LE(0, 32);
+    cdh.writeUInt16LE(0, 34);
+    cdh.writeUInt16LE(0, 36);
+    cdh.writeUInt32LE(0, 38);
+    cdh.writeUInt32LE(e.localHeaderOffset >>> 0, 42);
+    await writeChunk(cdh);
+    await writeChunk(e.nameBuf);
+    offset += cdh.length + e.nameBuf.length;
+  }
+  const cdSize = offset - cdStart;
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdSize >>> 0, 12);
+  eocd.writeUInt32LE(cdStart >>> 0, 16);
+  eocd.writeUInt16LE(0, 20);
+  await writeChunk(eocd);
+  res.end();
+}
 
 function recordClientActive(id, name, ip, ua) {
   if (!id) return;
@@ -348,6 +516,98 @@ function handleRequest(req, res) {
     return;
   }
 
+  // 3a. 批量上传预确认（选择多个文件时只弹一次确认框，点击一次「全部接收」后整批直接接收）
+  if (req.method === 'POST' && pathname === '/api/upload-offer') {
+    let body = '';
+    req.on('data', (chunk) => { body += chunk; });
+    req.on('end', async () => {
+      try {
+        cleanupExpiredBatches();
+        const data = JSON.parse(body || '{}');
+        const rawIp = req.socket.remoteAddress || '';
+        const ip = rawIp.replace(/^.*:/, '') || '127.0.0.1';
+        const cid = data.cid || ('ip_' + ip);
+        const deviceName = data.deviceName || '手机';
+        const target = data.target || 'all';
+        const targetName = data.targetName || '';
+        const files = Array.isArray(data.files) ? data.files : [];
+        const batchId = String(data.batchId || ('b_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6)));
+
+        recordClientActive(cid, deviceName, ip);
+
+        if (!files.length) {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, accepted: false, error: '未选择文件' }));
+          return;
+        }
+
+        const count = files.length;
+        const totalSize = Number(data.totalSize) || files.reduce((sum, f) => sum + (Number(f && f.size) || 0), 0);
+        const firstName = sanitizeFilename((files[0] && files[0].name) || '文件');
+        const displayName = count === 1 ? firstName : `${firstName} 等 ${count} 项`;
+        const autoAccept = !!(servicesRef && servicesRef.cfg && servicesRef.cfg.ui && servicesRef.cfg.ui.autoAccept);
+
+        let accepted = true;
+        if (autoAccept) {
+          if (askIncomingCallback) {
+            askIncomingCallback({ name: displayName, from: deviceName, total: totalSize, count }, true);
+          } else if (notifyCallback) {
+            notifyCallback(`收到来自 ${deviceName} 的文件`, `${displayName} (${formatBytes(totalSize)})`);
+          }
+        } else if (askIncomingCallback) {
+          accepted = await askIncomingCallback({ name: displayName, from: deviceName, total: totalSize, count }, false);
+        }
+
+        uploadBatches.set(batchId, {
+          accepted: !!accepted,
+          totalCount: count,
+          receivedCount: 0,
+          totalSize,
+          displayName,
+          deviceName,
+          target,
+          targetName,
+          createdAt: Date.now()
+        });
+
+        let peerLabel = `${deviceName} (${ip})`;
+        if (target === 'all') {
+          peerLabel = `${deviceName} (互传全部)`;
+        } else if (target !== 'pc' && targetName) {
+          peerLabel = `${deviceName} ➔ ${targetName.replace(/^📱\s*/, '')}`;
+        }
+
+        if (!accepted) {
+          if (servicesRef && servicesRef.addWebShareTransfer) {
+            servicesRef.addWebShareTransfer({
+              id: 'ws_in_f_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+              dir: 'in',
+              name: displayName,
+              size: totalSize,
+              done: 0,
+              status: 'rejected',
+              peer: peerLabel,
+              count,
+              path: '',
+              at: Date.now()
+            });
+          }
+          if (servicesRef && servicesRef.pushStatus) {
+            servicesRef.pushStatus(`已取消来自【${deviceName}】的 ${displayName}`, 'info');
+          }
+          if (broadcastCallback) broadcastCallback();
+        }
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: true, accepted: !!accepted, batchId }));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, accepted: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
   // 3. 文件上传（手机发送到电脑 / 手机间互传）
   if (req.method === 'POST' && pathname === '/api/upload') {
     const rawName = urlObj.searchParams.get('name') || 'upload_' + Date.now();
@@ -358,13 +618,26 @@ function handleRequest(req, res) {
     const deviceName = urlObj.searchParams.get('deviceName') || '手机';
     const target = urlObj.searchParams.get('target') || 'all';
     const targetName = urlObj.searchParams.get('targetName') || '';
+    const batchId = urlObj.searchParams.get('batchId') || '';
+    const batch = batchId ? uploadBatches.get(batchId) : null;
 
     recordClientActive(cid, deviceName, ip);
 
+    // 如果所属批次已被电脑端拒绝，直接丢弃请求体并告知拒绝
+    if (batch && batch.accepted === false) {
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: '电脑端已取消/拒绝接收' }));
+      });
+      return;
+    }
+
+    const preApproved = !!(batch && batch.accepted === true);
     const autoAccept = !!(servicesRef && servicesRef.cfg && servicesRef.cfg.ui && servicesRef.cfg.ui.autoAccept);
     const recvDir = getReceiveDir();
-    // 未开启免确认时，先保存为 .pending 临时文件，避免未同意接收就直接出现在目录中
-    const tempName = autoAccept ? filename : (filename + '.' + Date.now() + '.pending');
+    // 未开启免确认且未经批次预确认时，先保存为 .pending 临时文件，避免未同意接收就直接出现在目录中
+    const tempName = (autoAccept || preApproved) ? filename : (filename + '.' + Date.now() + '.pending');
     const savePath = uniquePath(recvDir, tempName);
 
     const writeStream = fs.createWriteStream(savePath);
@@ -373,13 +646,16 @@ function handleRequest(req, res) {
     writeStream.on('finish', async () => {
       let fileSize = 0;
       try { fileSize = fs.statSync(savePath).size; } catch {}
-      logger.info('WEB-SHARE', `Received file stream from ${deviceName}: ${filename} (${fileSize} bytes, target: ${target})`);
+      logger.info('WEB-SHARE', `Received file stream from ${deviceName}: ${filename} (${fileSize} bytes, target: ${target}${batchId ? `, batch: ${batchId}` : ''})`);
 
       let finalPath = savePath;
       let finalName = filename;
       let accepted = true;
 
-      if (autoAccept) {
+      if (preApproved) {
+        finalName = path.basename(savePath);
+        batch.receivedCount = (batch.receivedCount || 0) + 1;
+      } else if (autoAccept) {
         finalName = path.basename(savePath);
         if (askIncomingCallback) {
           askIncomingCallback({ name: finalName, from: deviceName, total: fileSize, count: 1 }, true);
@@ -443,7 +719,17 @@ function handleRequest(req, res) {
         }
 
         if (servicesRef && servicesRef.pushStatus) {
-          servicesRef.pushStatus(`来自【${deviceName}】的文件已送达：${finalName}`, 'ok');
+          if (preApproved && batch.totalCount > 1) {
+            if (batch.receivedCount >= batch.totalCount) {
+              servicesRef.pushStatus(`来自【${deviceName}】的全部 ${batch.totalCount} 个文件已送达`, 'ok');
+              uploadBatches.delete(batchId);
+            } else {
+              servicesRef.pushStatus(`来自【${deviceName}】的文件 (${batch.receivedCount}/${batch.totalCount}) 已送达：${finalName}`, 'ok');
+            }
+          } else {
+            servicesRef.pushStatus(`来自【${deviceName}】的文件已送达：${finalName}`, 'ok');
+            if (preApproved) uploadBatches.delete(batchId);
+          }
         }
 
         if (broadcastCallback) broadcastCallback();
@@ -588,6 +874,37 @@ function handleRequest(req, res) {
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+    });
+    return;
+  }
+
+  // 5b. 批量打包下载（将多个已共享文件打包为无损 ZIP 一次性下载）
+  if (req.method === 'GET' && pathname === '/api/download-batch') {
+    const rawIds = urlObj.searchParams.get('ids') || '';
+    const ids = rawIds.split(',').map((s) => s.trim()).filter(Boolean);
+    const items = [];
+    for (const id of ids) {
+      if (sharedFilesToPhone.has(id)) {
+        const it = sharedFilesToPhone.get(id);
+        if (it && it.originalPath && fs.existsSync(it.originalPath)) {
+          items.push(it);
+        }
+      }
+    }
+    if (!items.length) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('未找到可下载的文件');
+      return;
+    }
+    const zipName = `SwitchScreen_${items.length}个文件.zip`;
+    streamZipFiles(res, items, zipName).catch((err) => {
+      logger.warn('WEB-SHARE', `Batch zip stream error: ${err.message}`);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('打包下载失败: ' + err.message);
+      } else {
+        try { res.end(); } catch {}
       }
     });
     return;

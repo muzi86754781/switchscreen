@@ -874,6 +874,8 @@ function isAppInBackground() {
 
 let promptWin = null;
 const promptResolvers = new Map();
+const promptQueue = [];
+let promptActiveId = '';
 let promptTimer = null;
 
 function createPromptWindow() {
@@ -915,69 +917,80 @@ function createPromptWindow() {
   return promptWin;
 }
 
+function finishActivePrompt(id, accept) {
+  if (promptTimer) {
+    clearTimeout(promptTimer);
+    promptTimer = null;
+  }
+  const targetId = id || promptActiveId;
+  if (targetId && promptResolvers.has(targetId)) {
+    const res = promptResolvers.get(targetId);
+    promptResolvers.delete(targetId);
+    if (promptActiveId === targetId) promptActiveId = '';
+    res(accept);
+  } else if (!id) {
+    promptActiveId = '';
+    for (const res of promptResolvers.values()) {
+      res(accept);
+    }
+    promptResolvers.clear();
+  }
+  if (promptQueue.length > 0) {
+    drainPromptQueue();
+  } else if (promptWin && !promptWin.isDestroyed()) {
+    promptWin.hide();
+  }
+}
+
+function drainPromptQueue() {
+  if (promptActiveId || !promptQueue.length) return;
+  const item = promptQueue.shift();
+  const { id, data } = item;
+  promptActiveId = id;
+
+  try {
+    const pWin = createPromptWindow();
+    const sendData = () => {
+      if (!pWin || pWin.isDestroyed()) {
+        finishActivePrompt(id, false);
+        return;
+      }
+      try {
+        const primaryDisplay = screen.getPrimaryDisplay();
+        const { workArea } = primaryDisplay;
+        const x = Math.round(workArea.x + workArea.width - 380 - 16);
+        const y = Math.round(workArea.y + workArea.height - 150 - 16);
+        pWin.setPosition(x, y);
+      } catch {}
+
+      pWin.webContents.send('show-prompt', data);
+      pWin.showInactive();
+
+      if (!data.needConfirm) {
+        promptTimer = setTimeout(() => finishActivePrompt(id, true), 6000);
+      } else {
+        promptTimer = setTimeout(() => finishActivePrompt(id, false), 60000);
+      }
+    };
+
+    if (pWin.webContents.isLoading()) {
+      pWin.webContents.once('did-finish-load', sendData);
+    } else {
+      sendData();
+    }
+  } catch (e) {
+    console.error('showDesktopPrompt error:', e);
+    finishActivePrompt(id, false);
+  }
+}
+
 function showDesktopPrompt(data) {
   return new Promise((resolve) => {
-    try {
-      const id = 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
-      data.id = id;
-      promptResolvers.set(id, resolve);
-
-      if (promptTimer) {
-        clearTimeout(promptTimer);
-        promptTimer = null;
-      }
-
-      const pWin = createPromptWindow();
-
-      const sendData = () => {
-        if (!pWin || pWin.isDestroyed()) {
-          resolve(false);
-          return;
-        }
-        try {
-          const primaryDisplay = screen.getPrimaryDisplay();
-          const { workArea } = primaryDisplay;
-          const x = Math.round(workArea.x + workArea.width - 380 - 16);
-          const y = Math.round(workArea.y + workArea.height - 150 - 16);
-          pWin.setPosition(x, y);
-        } catch {}
-
-        pWin.webContents.send('show-prompt', data);
-        pWin.showInactive();
-
-        if (!data.needConfirm) {
-          promptTimer = setTimeout(() => {
-            if (pWin && !pWin.isDestroyed()) {
-              pWin.hide();
-            }
-            if (promptResolvers.has(id)) {
-              promptResolvers.delete(id);
-              resolve(true);
-            }
-          }, 6000);
-        } else {
-          promptTimer = setTimeout(() => {
-            if (pWin && !pWin.isDestroyed()) {
-              pWin.hide();
-            }
-            if (promptResolvers.has(id)) {
-              const res = promptResolvers.get(id);
-              promptResolvers.delete(id);
-              res(false);
-            }
-          }, 60000);
-        }
-      };
-
-      if (pWin.webContents.isLoading()) {
-        pWin.webContents.once('did-finish-load', sendData);
-      } else {
-        sendData();
-      }
-    } catch (e) {
-      console.error('showDesktopPrompt error:', e);
-      resolve(false);
-    }
+    const id = 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    const payload = Object.assign({}, data, { id });
+    promptResolvers.set(id, resolve);
+    promptQueue.push({ id, data: payload });
+    drainPromptQueue();
   });
 }
 
@@ -998,6 +1011,7 @@ function askIncoming(payload, isAuto) {
   const name = payload.name || '文件';
   const from = (payload.from ? (services.deviceInfo(payload.from).name || payload.from) : '外部设备');
   const sizeText = fmtSize(payload.total || 0);
+  const count = Number(payload.count) || (Array.isArray(payload.files) ? payload.files.length : 1);
 
   if (autoAccept) {
     if (isAppInBackground()) {
@@ -1005,7 +1019,7 @@ function askIncoming(payload, isAuto) {
         title: '⚡ 收到文件',
         from,
         main: name,
-        meta: `${payload.count || 1} 项 · 共 ${sizeText} · 已自动接收`,
+        meta: `${count} 项 · 共 ${sizeText} · 已自动接收`,
         needConfirm: false
       });
     }
@@ -1018,9 +1032,9 @@ function askIncoming(payload, isAuto) {
       title: '⚡ 收到文件请求',
       from,
       main: name,
-      meta: `${payload.count || 1} 项 · 共 ${sizeText}\n保存到：${services.cfg.ui.receiveDir || services.defaultReceiveDir()}`,
+      meta: `${count} 项 · 共 ${sizeText}\n保存到：${services.cfg.ui.receiveDir || services.defaultReceiveDir()}`,
       needConfirm: true,
-      acceptText: '接收',
+      acceptText: count > 1 ? '全部接收' : '接收',
       cancelText: '取消'
     }).then((accept) => {
       services.pushStatus(accept ? `正在接收来自 ${from} 的 ${name}` : `已取消来自 ${from} 的 ${name}`, accept ? 'ok' : 'info');
@@ -1082,23 +1096,7 @@ function showIncomingText(payload) {
 
 function registerIpc() {
   ipcMain.on('prompt-response', (_event, { id, accept }) => {
-    if (promptTimer) {
-      clearTimeout(promptTimer);
-      promptTimer = null;
-    }
-    if (promptWin && !promptWin.isDestroyed()) {
-      promptWin.hide();
-    }
-    if (id && promptResolvers.has(id)) {
-      const res = promptResolvers.get(id);
-      promptResolvers.delete(id);
-      res(accept);
-    } else {
-      for (const res of promptResolvers.values()) {
-        res(accept);
-      }
-      promptResolvers.clear();
-    }
+    finishActivePrompt(id, !!accept);
   });
 
   ipcMain.handle('state:get', () => services.getState());
