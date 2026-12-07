@@ -1247,6 +1247,8 @@ function renderTransfers(s) {
       list.prepend(node);
     }
     const pct = t.size ? Math.min(100, Math.round((t.done / t.size) * 100)) : (t.status === 'done' ? 100 : 0);
+    const isActive = t.status === 'sending' || t.status === 'receiving';
+    node.classList.toggle('is-active', isActive);
     node.classList.toggle('done', t.status === 'done');
     node.classList.toggle('failed', t.status === 'failed' || t.status === 'rejected');
     node.classList.toggle('is-text', !!t.text);
@@ -1259,10 +1261,15 @@ function renderTransfers(s) {
       peerEl.title = (t.dir === 'in' ? '来自: ' : '发往: ') + peerName;
     }
     node.querySelector('b').textContent = t.name || '未命名';
-    node.querySelector('.tx-size').textContent = fmtSize(t.size);
+    node.querySelector('.tx-size').textContent = isActive && t.size ? `${fmtSize(t.done || 0)} / ${fmtSize(t.size)}` : fmtSize(t.size);
     node.querySelector('.tx-bar i').style.width = `${pct}%`;
     const timeStr = formatTxTime(t.at);
-    node.querySelector('.tx-state').textContent = `${STATUS_TEXT[t.status] || t.status}${t.size ? ` · ${pct}%` : ''}${timeStr ? ` · ${timeStr}` : ''}`;
+    const speedStr = isActive && Number(t.speed) > 0 ? `${fmtSize(t.speed)}/s` : '';
+    const stateParts = [STATUS_TEXT[t.status] || t.status];
+    if (t.size) stateParts.push(`${pct}%`);
+    if (speedStr) stateParts.push(speedStr);
+    else if (timeStr) stateParts.push(timeStr);
+    node.querySelector('.tx-state').textContent = stateParts.join(' · ');
     node.title = t.text
       ? '点一下查看全文，可拷贝'
       : (t.path ? '点一下在文件夹中显示这个文件' : '');

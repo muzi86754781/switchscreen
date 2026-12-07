@@ -95,6 +95,46 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .prog-wrap {
+    display: none;
+    margin-top: 6px;
+  }
+  .prog-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .prog-track {
+    flex: 1 1 auto;
+    height: 7px;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+  }
+  .prog-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 99px;
+    background: linear-gradient(90deg, #3b82f6, #60a5fa, #93c5fd);
+    box-shadow: 0 0 8px rgba(59, 130, 246, 0.55);
+    transition: width 0.12s linear;
+  }
+  .prog-wrap.is-done .prog-fill {
+    background: linear-gradient(90deg, #10b981, #34d399);
+    box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
+  }
+  .prog-pct {
+    flex: 0 0 auto;
+    font-size: 12px;
+    font-weight: 700;
+    color: #60a5fa;
+    min-width: 36px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .prog-wrap.is-done .prog-pct {
+    color: #34d399;
+  }
   .foot {
     display: flex;
     justify-content: space-between;
@@ -150,10 +190,16 @@
     <div class="content">
       <div class="main-text" id="tMain">文件名或文字预览</div>
       <div class="meta-text" id="tMeta">详细信息</div>
+      <div class="prog-wrap" id="tProgWrap">
+        <div class="prog-row">
+          <div class="prog-track"><div class="prog-fill" id="tProgFill"></div></div>
+          <div class="prog-pct" id="tProgPct">0%</div>
+        </div>
+      </div>
     </div>
     <div class="foot">
       <div id="tAutoBadge" style="display: none;">
-        <span class="badge-auto">● 已自动接收</span>
+        <span class="badge-auto" id="tAutoText">● 已自动接收</span>
       </div>
       <div class="btns" id="tBtns">
         <button type="button" class="btn btn-cancel" id="btnCancel">取消</button>
@@ -164,18 +210,54 @@
   <script>
     const { ipcRenderer } = require('electron');
     let currentId = '';
+    let currentMode = 'prompt';
+    let currentTxId = '';
+    let currentPath = '';
+    let currentDone = false;
 
     ipcRenderer.on('show-prompt', (_e, data) => {
       currentId = data.id || '';
+      currentMode = data.mode || 'prompt';
+      currentTxId = data.txId || '';
+      currentPath = data.path || '';
+      currentDone = !!data.done;
+
       document.getElementById('tTitle').textContent = data.title || '⚡ 收到消息';
       document.getElementById('tFrom').textContent = (data.from ? ('来自 ' + data.from) : '来自 局域网设备');
       document.getElementById('tMain').textContent = data.main || '';
       document.getElementById('tMeta').textContent = data.meta || '';
 
+      const progWrap = document.getElementById('tProgWrap');
+      const progFill = document.getElementById('tProgFill');
+      const progPct = document.getElementById('tProgPct');
       const autoBadge = document.getElementById('tAutoBadge');
+      const autoText = document.getElementById('tAutoText');
       const btnAccept = document.getElementById('btnAccept');
       const btnCancel = document.getElementById('btnCancel');
 
+      if (currentMode === 'progress') {
+        const pct = Math.max(0, Math.min(100, Math.round(data.percent || 0)));
+        progWrap.style.display = 'block';
+        progWrap.classList.toggle('is-done', currentDone);
+        progFill.style.width = pct + '%';
+        progPct.textContent = pct + '%';
+
+        if (currentDone) {
+          autoBadge.style.display = 'block';
+          autoText.textContent = '● 传输已完成';
+          btnAccept.style.display = currentPath ? 'inline-block' : 'none';
+          btnAccept.textContent = '打开文件夹';
+          btnCancel.textContent = '关闭';
+        } else {
+          autoBadge.style.display = 'none';
+          btnAccept.style.display = 'inline-block';
+          btnAccept.textContent = '查看详情';
+          btnCancel.textContent = '取消传输';
+        }
+        return;
+      }
+
+      progWrap.style.display = 'none';
       if (data.needConfirm) {
         autoBadge.style.display = 'none';
         btnAccept.style.display = 'inline-block';
@@ -183,18 +265,39 @@
         btnCancel.textContent = data.cancelText || '取消';
       } else {
         autoBadge.style.display = 'block';
+        autoText.textContent = '● 已自动接收';
         btnAccept.style.display = 'none';
         btnCancel.textContent = '关闭';
       }
     });
 
     document.getElementById('btnAccept').addEventListener('click', () => {
+      if (currentMode === 'progress') {
+        if (currentDone && currentPath) {
+          ipcRenderer.send('prompt-open-folder', { path: currentPath });
+        } else {
+          ipcRenderer.send('prompt-open-main');
+        }
+        return;
+      }
       ipcRenderer.send('prompt-response', { id: currentId, accept: true });
     });
     document.getElementById('btnCancel').addEventListener('click', () => {
+      if (currentMode === 'progress') {
+        if (currentDone) {
+          ipcRenderer.send('prompt-progress-hide');
+        } else {
+          ipcRenderer.send('prompt-progress-cancel', { txId: currentTxId });
+        }
+        return;
+      }
       ipcRenderer.send('prompt-response', { id: currentId, accept: false });
     });
     document.getElementById('btnCloseX').addEventListener('click', () => {
+      if (currentMode === 'progress') {
+        ipcRenderer.send('prompt-progress-hide');
+        return;
+      }
       ipcRenderer.send('prompt-response', { id: currentId, accept: false });
     });
   </script>

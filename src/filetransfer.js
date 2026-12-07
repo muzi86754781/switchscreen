@@ -149,7 +149,9 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
     const job = outgoing.get(id);
     if (!job || job.running) return;
     job.running = true;
-    record(id, { status: 'sending' });
+    job.startedAt = Date.now();
+    job.lastEmitAt = 0;
+    record(id, { status: 'sending', speed: 0 });
     try {
       while (job.index < job.files.length) {
         if (job.canceled) throw new Error('canceled');
@@ -166,7 +168,12 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
             pos += bytesRead;
             job.sent += bytesRead;
             send({ type: 'file-chunk', id, data: buf.subarray(0, bytesRead).toString('base64') }, job.target);
-            record(id, { done: job.sent, status: 'sending' });
+            const now = Date.now();
+            if (now - job.lastEmitAt >= 100 || job.sent >= job.total) {
+              job.lastEmitAt = now;
+              const elapsed = Math.max(0.05, (now - job.startedAt) / 1000);
+              record(id, { done: job.sent, speed: Math.round(job.sent / elapsed), status: 'sending' });
+            }
             // 让出事件循环，避免长时间占住 WS（键鼠/剪贴板消息还要走同一条链路）
             await new Promise((r) => setTimeout(r, 0));
           }
@@ -176,13 +183,13 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
         job.index += 1;
       }
       send({ type: 'file-done', id }, job.target);
-      record(id, { status: 'done', done: job.total });
+      record(id, { status: 'done', done: job.total, speed: 0 });
     } catch (e) {
       if (job.canceled) {
         send({ type: 'file-cancel', id, reason: 'sender-canceled' }, job.target);
-        record(id, { status: 'canceled' });
+        record(id, { status: 'canceled', speed: 0 });
       } else {
-        record(id, { status: 'failed', error: e.message });
+        record(id, { status: 'failed', error: e.message, speed: 0 });
       }
     } finally {
       outgoing.delete(id);
@@ -243,6 +250,7 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
     }
 
     try { await fsp.mkdir(recvDir(), { recursive: true }); } catch { /* ignore */ }
+    const startedAt = Date.now();
     incoming.set(id, {
       id, from,
       files,
@@ -250,6 +258,8 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
       curWritten: 0,
       received: 0,
       total: msg.total || 0,
+      startedAt,
+      lastEmitAt: 0,
       fd: null
     });
     record(id, {
@@ -258,6 +268,7 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
       name: displayName,
       size: msg.total || 0,
       done: 0,
+      speed: 0,
       status: 'receiving',
       peer: from,
       count: files.length
@@ -300,7 +311,14 @@ function createFileTransfer({ send, recvDir, onUpdate, shouldAccept }) {
         job.curWritten = 0;
       }
     }
-    if (!job.finished) record(id, { done: job.received, status: 'receiving' });
+    if (!job.finished) {
+      const now = Date.now();
+      if (now - (job.lastEmitAt || 0) >= 100 || job.received >= job.total) {
+        job.lastEmitAt = now;
+        const elapsed = Math.max(0.05, (now - (job.startedAt || now)) / 1000);
+        record(id, { done: job.received, speed: Math.round(job.received / elapsed), status: 'receiving' });
+      }
+    }
   }
 
   /**

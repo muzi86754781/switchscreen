@@ -161,16 +161,76 @@
       line-height: 1.5;
     }
     textarea:focus { border-color: var(--primary); }
-    .progress-bar {
-      width: 100%;
-      height: 6px;
-      background: rgba(255, 255, 255, 0.1);
-      border-radius: 3px;
-      margin-top: 10px;
-      overflow: hidden;
+    .tx-progress-card {
+      margin-top: 12px;
+      padding: 11px 13px;
+      border-radius: 10px;
+      background: rgba(59, 130, 246, 0.08);
+      border: 1px solid rgba(59, 130, 246, 0.28);
       display: none;
     }
-    .progress-fill { height: 100%; width: 0%; background: var(--primary); transition: width 0.1s; }
+    .tx-progress-card.is-done {
+      background: rgba(16, 185, 129, 0.1);
+      border-color: rgba(16, 185, 129, 0.35);
+    }
+    .tx-progress-card.is-dl {
+      margin-top: 0;
+      margin-bottom: 10px;
+    }
+    .tx-progress-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #e6edf3;
+    }
+    .tx-progress-name {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tx-progress-pct {
+      flex: 0 0 auto;
+      font-size: 13px;
+      font-weight: 700;
+      color: #60a5fa;
+      font-variant-numeric: tabular-nums;
+    }
+    .tx-progress-card.is-done .tx-progress-pct {
+      color: #34d399;
+    }
+    .progress-bar {
+      width: 100%;
+      height: 8px;
+      background: rgba(255, 255, 255, 0.12);
+      border-radius: 99px;
+      margin: 8px 0 6px;
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 99px;
+      background: linear-gradient(90deg, #3b82f6, #60a5fa);
+      box-shadow: 0 0 8px rgba(59, 130, 246, 0.55);
+      transition: width 0.12s linear;
+    }
+    .tx-progress-card.is-done .progress-fill {
+      background: linear-gradient(90deg, #10b981, #34d399);
+      box-shadow: 0 0 8px rgba(16, 185, 129, 0.5);
+    }
+    .tx-progress-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-sub);
+      font-variant-numeric: tabular-nums;
+    }
 
     /* 选项卡与目标选择 */
     .m-tabs {
@@ -560,8 +620,18 @@
           <div class="upload-sub">支持批量多选 · 局域网直传 · 电脑及目标手机立即收到</div>
         </div>
         <input type="file" id="fileInput" class="file-input" multiple>
-        <div class="progress-bar" id="progressBar">
-          <div class="progress-fill" id="progressFill"></div>
+        <div class="tx-progress-card" id="uploadProgressCard">
+          <div class="tx-progress-top">
+            <span class="tx-progress-name" id="uploadProgressName">准备发送…</span>
+            <span class="tx-progress-pct" id="uploadProgressPct">0%</span>
+          </div>
+          <div class="progress-bar" id="progressBar">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+          <div class="tx-progress-meta">
+            <span id="uploadProgressBytes">0 B / 0 B</span>
+            <span id="uploadProgressSpeed">--</span>
+          </div>
         </div>
       </div>
 
@@ -585,6 +655,21 @@
           <span class="live-tag">● 实时同步</span>
           <a class="btn-dl-all-mini" id="mDownloadAllBtn" style="display: none;" href="#" download>⬇️ 全部下载</a>
           <button type="button" class="btn-ghost-mini" id="mClearRecvBtn" title="清空手机上的接收记录">清空</button>
+        </div>
+      </div>
+
+      <!-- 接收/下载大文件实时进度条 -->
+      <div class="tx-progress-card is-dl" id="dlProgressCard">
+        <div class="tx-progress-top">
+          <span class="tx-progress-name" id="dlProgressName">正在下载…</span>
+          <span class="tx-progress-pct" id="dlProgressPct">0%</span>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-fill" id="dlProgressFill"></div>
+        </div>
+        <div class="tx-progress-meta">
+          <span id="dlProgressBytes">0 B / 0 B</span>
+          <span id="dlProgressSpeed">--</span>
         </div>
       </div>
 
@@ -834,6 +919,19 @@
     }
     if (mImgClose) mImgClose.addEventListener('click', closeImgModal);
     if (mImgMask) mImgMask.addEventListener('click', closeImgModal);
+    if (mImgDlBtn) {
+      mImgDlBtn.addEventListener('click', function(e) {
+        var href = mImgDlBtn.getAttribute('href');
+        var dlName = mImgDlBtn.getAttribute('download') || 'image.jpg';
+        if (href && typeof startTrackedDownload === 'function') {
+          e.preventDefault();
+          var m = href.match(/[?&]id=([^&]+)/);
+          var item = m ? receivedMap.get(decodeURIComponent(m[1])) : null;
+          closeImgModal();
+          startTrackedDownload(href, dlName, (item && item.size) || 0);
+        }
+      });
+    }
 
     // 视频预览与下载弹窗
     var mVideoModal = document.getElementById('mVideoModal');
@@ -868,6 +966,19 @@
     }
     if (mVideoClose) mVideoClose.addEventListener('click', closeVideoModal);
     if (mVideoMask) mVideoMask.addEventListener('click', closeVideoModal);
+    if (mVideoDlBtn) {
+      mVideoDlBtn.addEventListener('click', function(e) {
+        var href = mVideoDlBtn.getAttribute('href');
+        var dlName = mVideoDlBtn.getAttribute('download') || curVideoName || 'video.mp4';
+        if (href && typeof startTrackedDownload === 'function') {
+          e.preventDefault();
+          var m = href.match(/[?&]id=([^&]+)/);
+          var item = m ? receivedMap.get(decodeURIComponent(m[1])) : null;
+          closeVideoModal();
+          startTrackedDownload(href, dlName, (item && item.size) || 0);
+        }
+      });
+    }
 
     function isImageFile(filename) {
       var ext = ((filename || '').split('.').pop() || '').toLowerCase();
@@ -903,12 +1014,61 @@
       });
     }
 
+    function formatBytesJS(bytes) {
+      var v = Number(bytes) || 0;
+      if (v <= 0) return '0 B';
+      var u = ['B', 'KB', 'MB', 'GB', 'TB'];
+      var i = 0;
+      while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+      return v.toFixed(i === 0 ? 0 : 1) + ' ' + u[i];
+    }
+
+    function formatSpeedJS(bps) {
+      var v = Number(bps) || 0;
+      if (v <= 0) return '';
+      return formatBytesJS(v) + '/s';
+    }
+
     // 上传文件
     var uploadBox = document.getElementById('uploadBox');
     var fileInput = document.getElementById('fileInput');
-    var progressBar = document.getElementById('progressBar');
+    var uploadProgressCard = document.getElementById('uploadProgressCard');
+    var uploadProgressName = document.getElementById('uploadProgressName');
+    var uploadProgressPct = document.getElementById('uploadProgressPct');
+    var uploadProgressBytes = document.getElementById('uploadProgressBytes');
+    var uploadProgressSpeed = document.getElementById('uploadProgressSpeed');
     var progressFill = document.getElementById('progressFill');
     var mTargetSelect = document.getElementById('mTargetSelect');
+    var uploadHideTimer = null;
+
+    function updateUploadUI(opts) {
+      if (!uploadProgressCard) return;
+      if (uploadHideTimer) { clearTimeout(uploadHideTimer); uploadHideTimer = null; }
+      uploadProgressCard.style.display = 'block';
+      uploadProgressCard.classList.toggle('is-done', !!opts.done);
+      if (uploadProgressName && opts.title !== undefined) uploadProgressName.innerText = opts.title;
+      var pct = Math.max(0, Math.min(100, Math.round(opts.percent || 0)));
+      if (uploadProgressPct) uploadProgressPct.innerText = opts.pctText !== undefined ? opts.pctText : (pct + '%');
+      if (progressFill) progressFill.style.width = pct + '%';
+      if (uploadProgressBytes && opts.bytesText !== undefined) uploadProgressBytes.innerText = opts.bytesText;
+      if (uploadProgressSpeed && opts.speedText !== undefined) uploadProgressSpeed.innerText = opts.speedText;
+    }
+
+    function hideUploadUI(delayMs) {
+      if (uploadHideTimer) { clearTimeout(uploadHideTimer); uploadHideTimer = null; }
+      if (!uploadProgressCard) return;
+      if (delayMs > 0) {
+        uploadHideTimer = setTimeout(function() {
+          uploadProgressCard.style.display = 'none';
+          uploadProgressCard.classList.remove('is-done');
+          if (progressFill) progressFill.style.width = '0%';
+        }, delayMs);
+      } else {
+        uploadProgressCard.style.display = 'none';
+        uploadProgressCard.classList.remove('is-done');
+        if (progressFill) progressFill.style.width = '0%';
+      }
+    }
 
     if (uploadBox && fileInput) {
       uploadBox.addEventListener('click', function() { fileInput.click(); });
@@ -918,8 +1078,6 @@
       fileInput.addEventListener('change', async function(e) {
         var files = Array.from(e.target.files || []);
         if (!files.length) return;
-        if (progressBar) progressBar.style.display = 'block';
-        if (progressFill) progressFill.style.width = '0%';
         var targetVal = (mTargetSelect && mTargetSelect.value) || 'all';
         var targetName = (mTargetSelect && mTargetSelect.options[mTargetSelect.selectedIndex]) ? mTargetSelect.options[mTargetSelect.selectedIndex].text : '';
 
@@ -933,9 +1091,17 @@
 
         // 先发起一次批次预确认：电脑端只弹一次「全部接收 / 取消」，避免逐个点击接收
         try {
-          showToast(files.length > 1
-            ? ('等待电脑端确认接收（共 ' + files.length + ' 个文件）…')
-            : ('等待电脑端确认接收: ' + files[0].name));
+          var waitTitle = files.length > 1
+            ? ('⏳ 等待电脑端点击接收（共 ' + files.length + ' 个文件）…')
+            : ('⏳ 等待电脑端点击接收：' + files[0].name);
+          updateUploadUI({
+            title: waitTitle,
+            percent: 0,
+            pctText: '等待接收',
+            bytesText: '0 B / ' + formatBytesJS(totalBytes),
+            speedText: '',
+            done: false
+          });
           var offerRes = await fetch('/api/upload-offer', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -953,25 +1119,33 @@
           try { offerData = await offerRes.json(); } catch (err) {}
           if (!offerRes.ok || offerData.ok === false || offerData.accepted === false) {
             showToast(offerData.error || '电脑端已取消/拒绝接收');
-            if (progressBar) progressBar.style.display = 'none';
-            if (progressFill) progressFill.style.width = '0%';
+            hideUploadUI(0);
             fileInput.value = '';
             return;
           }
         } catch (err) {
           showToast('发送请求失败，请检查 Wi-Fi 连接');
-          if (progressBar) progressBar.style.display = 'none';
-          if (progressFill) progressFill.style.width = '0%';
+          hideUploadUI(0);
           fileInput.value = '';
           return;
         }
 
         var uploadedBytes = 0;
         var okCount = 0;
+        var startedAt = Date.now();
         for (var i = 0; i < files.length; i++) {
           var file = files[i];
+          var curLabel = files.length > 1
+            ? ('📤 正在发送 (' + (i + 1) + '/' + files.length + ')：' + file.name)
+            : ('📤 正在发送：' + file.name);
+          updateUploadUI({
+            title: curLabel,
+            percent: totalBytes > 0 ? Math.round((uploadedBytes / totalBytes) * 100) : 0,
+            bytesText: formatBytesJS(uploadedBytes) + ' / ' + formatBytesJS(totalBytes),
+            speedText: '连接中…',
+            done: false
+          });
           try {
-            showToast('正在上传: ' + file.name + ' (' + (i + 1) + '/' + files.length + ')');
             await new Promise(function(resolve, reject) {
               var xhr = new XMLHttpRequest();
               var url = '/api/upload?name=' + encodeURIComponent(file.name) +
@@ -984,11 +1158,19 @@
                         '&batchTotal=' + files.length;
               xhr.open('POST', url, true);
               xhr.upload.onprogress = function(ev) {
-                if (ev.lengthComputable && progressFill) {
-                  var percent = totalBytes > 0
-                    ? Math.min(100, Math.round(((uploadedBytes + ev.loaded) / totalBytes) * 100))
-                    : Math.round((ev.loaded / ev.total) * 100);
-                  progressFill.style.width = percent + '%';
+                if (ev.lengthComputable) {
+                  var doneNow = uploadedBytes + ev.loaded;
+                  var totalNow = totalBytes > 0 ? totalBytes : ev.total;
+                  var percent = totalNow > 0 ? Math.min(100, Math.round((doneNow / totalNow) * 100)) : 0;
+                  var elapsed = Math.max(0.1, (Date.now() - startedAt) / 1000);
+                  var speed = doneNow / elapsed;
+                  updateUploadUI({
+                    title: curLabel,
+                    percent: percent,
+                    bytesText: formatBytesJS(doneNow) + ' / ' + formatBytesJS(totalNow),
+                    speedText: formatSpeedJS(speed),
+                    done: false
+                  });
                 }
               };
               xhr.onload = function() {
@@ -1002,22 +1184,32 @@
                 if (xhr.status >= 200 && xhr.status < 300) resolve();
                 else reject(new Error('上传未成功'));
               };
-              xhr.onerror = function() { reject(new Error('网络中断')); };
+              xhr.onerror = function() { reject(new Error('网络中断或已被取消')); };
               xhr.send(file);
             });
             uploadedBytes += (file.size || 0);
             okCount += 1;
           } catch (err) {
             showToast(err.message || ('上传失败: ' + file.name));
+            if (err && /取消|拒绝/.test(err.message || '')) break;
           }
         }
-        if (progressBar) progressBar.style.display = 'none';
-        if (progressFill) progressFill.style.width = '0%';
         fileInput.value = '';
         if (okCount === files.length) {
+          updateUploadUI({
+            title: files.length > 1 ? ('✅ 全部 ' + okCount + ' 个文件传输完毕') : ('✅ 传输完毕：' + files[0].name),
+            percent: 100,
+            bytesText: formatBytesJS(totalBytes) + ' / ' + formatBytesJS(totalBytes),
+            speedText: '已完成',
+            done: true
+          });
           showToast(files.length > 1 ? ('全部 ' + okCount + ' 个文件传输完毕！') : '传输完毕！');
+          hideUploadUI(2600);
         } else if (okCount > 0) {
           showToast('已完成 ' + okCount + '/' + files.length + ' 个文件');
+          hideUploadUI(1800);
+        } else {
+          hideUploadUI(0);
         }
         pollPcContent();
       });
@@ -1132,8 +1324,181 @@
     // 接收记录管理（统一单行展示）
     var recvList = document.getElementById('recvList');
     var mDownloadAllBtn = document.getElementById('mDownloadAllBtn');
+    var dlProgressCard = document.getElementById('dlProgressCard');
+    var dlProgressName = document.getElementById('dlProgressName');
+    var dlProgressPct = document.getElementById('dlProgressPct');
+    var dlProgressFill = document.getElementById('dlProgressFill');
+    var dlProgressBytes = document.getElementById('dlProgressBytes');
+    var dlProgressSpeed = document.getElementById('dlProgressSpeed');
+    var dlHideTimer = null;
+    var dlPollTimer = null;
     var receivedMap = new Map();
     var initialPoll = true;
+
+    function updateDownloadUI(opts) {
+      if (!dlProgressCard) return;
+      if (dlHideTimer) { clearTimeout(dlHideTimer); dlHideTimer = null; }
+      dlProgressCard.style.display = 'block';
+      dlProgressCard.classList.toggle('is-done', !!opts.done);
+      if (dlProgressName && opts.title !== undefined) dlProgressName.innerText = opts.title;
+      var pct = Math.max(0, Math.min(100, Math.round(opts.percent || 0)));
+      if (dlProgressPct) dlProgressPct.innerText = pct + '%';
+      if (dlProgressFill) dlProgressFill.style.width = pct + '%';
+      if (dlProgressBytes && opts.bytesText !== undefined) dlProgressBytes.innerText = opts.bytesText;
+      if (dlProgressSpeed && opts.speedText !== undefined) dlProgressSpeed.innerText = opts.speedText;
+    }
+
+    function hideDownloadUI(delayMs) {
+      if (dlHideTimer) { clearTimeout(dlHideTimer); dlHideTimer = null; }
+      if (!dlProgressCard) return;
+      if (delayMs > 0) {
+        dlHideTimer = setTimeout(function() {
+          dlProgressCard.style.display = 'none';
+          dlProgressCard.classList.remove('is-done');
+          if (dlProgressFill) dlProgressFill.style.width = '0%';
+        }, delayMs);
+      } else {
+        dlProgressCard.style.display = 'none';
+        dlProgressCard.classList.remove('is-done');
+        if (dlProgressFill) dlProgressFill.style.width = '0%';
+      }
+    }
+
+    function startTrackedDownload(url, filename, expectedBytes) {
+      if (dlPollTimer) { clearInterval(dlPollTimer); dlPollTimer = null; }
+      var dlId = 'dl_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+      var sep = url.indexOf('?') >= 0 ? '&' : '?';
+      var fullUrl = url + sep + 'dlId=' + encodeURIComponent(dlId);
+      var sizeNum = Number(expectedBytes) || 0;
+
+      // <= 150MB 单文件走 XHR Blob（客户端 onprogress 最流畅）；超大文件或打包下载走原生下载 + 服务端进度轮询（零内存占用）
+      if (sizeNum > 0 && sizeNum <= 150 * 1024 * 1024 && url.indexOf('/api/download-batch') < 0) {
+        var startedAt = Date.now();
+        updateDownloadUI({
+          title: '⬇️ 正在下载：' + filename,
+          percent: 0,
+          bytesText: '0 B / ' + formatBytesJS(sizeNum),
+          speedText: '连接中…',
+          done: false
+        });
+        var xhr = new XMLHttpRequest();
+        xhr.open('GET', fullUrl, true);
+        xhr.responseType = 'blob';
+        xhr.onprogress = function(ev) {
+          var total = (ev.lengthComputable && ev.total) ? ev.total : sizeNum;
+          var pct = total > 0 ? Math.min(100, Math.round((ev.loaded / total) * 100)) : 0;
+          var elapsed = Math.max(0.1, (Date.now() - startedAt) / 1000);
+          updateDownloadUI({
+            title: '⬇️ 正在下载：' + filename,
+            percent: pct,
+            bytesText: formatBytesJS(ev.loaded) + ' / ' + formatBytesJS(total),
+            speedText: formatSpeedJS(ev.loaded / elapsed),
+            done: false
+          });
+        };
+        xhr.onload = function() {
+          if (xhr.status >= 200 && xhr.status < 300 && xhr.response) {
+            var blobUrl = URL.createObjectURL(xhr.response);
+            var a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = filename;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function() { try { URL.revokeObjectURL(blobUrl); } catch (e) {} }, 5000);
+            updateDownloadUI({
+              title: '✅ 下载完成：' + filename,
+              percent: 100,
+              bytesText: formatBytesJS(sizeNum) + ' / ' + formatBytesJS(sizeNum),
+              speedText: '已完成',
+              done: true
+            });
+            hideDownloadUI(2600);
+          } else {
+            showToast('下载失败，请重试');
+            hideDownloadUI(0);
+          }
+        };
+        xhr.onerror = function() {
+          showToast('下载出错，请检查网络');
+          hideDownloadUI(0);
+        };
+        xhr.send();
+        return;
+      }
+
+      // 超大文件（>150MB）或批量 ZIP：走原生流式下载避免手机内存溢出，同时轮询服务端实时进度条
+      updateDownloadUI({
+        title: '⬇️ 正在接收：' + filename,
+        percent: 0,
+        bytesText: '0 B' + (sizeNum > 0 ? (' / ' + formatBytesJS(sizeNum)) : ''),
+        speedText: '准备中…',
+        done: false
+      });
+      var a = document.createElement('a');
+      a.href = fullUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+
+      var missCount = 0;
+      dlPollTimer = setInterval(async function() {
+        try {
+          var r = await fetch('/api/download-progress?dlId=' + encodeURIComponent(dlId));
+          if (!r.ok) return;
+          var d = await r.json();
+          if (!d || !d.found) {
+            missCount += 1;
+            if (missCount > 25) {
+              clearInterval(dlPollTimer);
+              dlPollTimer = null;
+              hideDownloadUI(0);
+            }
+            return;
+          }
+          missCount = 0;
+          var total = d.total || sizeNum;
+          if (d.status === 'done') {
+            clearInterval(dlPollTimer);
+            dlPollTimer = null;
+            updateDownloadUI({
+              title: '✅ 下载完成：' + filename,
+              percent: 100,
+              bytesText: formatBytesJS(total) + ' / ' + formatBytesJS(total),
+              speedText: '已完成',
+              done: true
+            });
+            hideDownloadUI(2600);
+          } else if (d.status === 'canceled' || d.status === 'failed') {
+            clearInterval(dlPollTimer);
+            dlPollTimer = null;
+            showToast('下载已中断');
+            hideDownloadUI(0);
+          } else {
+            updateDownloadUI({
+              title: '⬇️ 正在接收：' + filename,
+              percent: d.percent || 0,
+              bytesText: formatBytesJS(d.sent) + ' / ' + formatBytesJS(total),
+              speedText: formatSpeedJS(d.speed) || '传输中…',
+              done: false
+            });
+          }
+        } catch (e) {}
+      }, 350);
+    }
+
+    if (mDownloadAllBtn) {
+      mDownloadAllBtn.addEventListener('click', function(e) {
+        e.preventDefault();
+        var href = mDownloadAllBtn.getAttribute('href');
+        var dlName = mDownloadAllBtn.getAttribute('download') || 'SwitchScreen_files.zip';
+        if (!href || href === '#') return;
+        var total = 0;
+        receivedMap.forEach(function(it) { if (it.type === 'file') total += (Number(it.size) || 0); });
+        startTrackedDownload(href, dlName, total);
+      });
+    }
 
     function renderReceivedList() {
       if (!recvList) return;
@@ -1250,7 +1615,17 @@
         }
 
         var dlBtn = e.target.closest('a.recv-action-btn');
-        if (dlBtn) return; // 普通链接下载
+        if (dlBtn) {
+          e.preventDefault();
+          var dlHref = dlBtn.getAttribute('href');
+          var dlRow = dlBtn.closest('.recv-row');
+          var dlItemId = dlRow ? dlRow.getAttribute('data-id') : '';
+          var dlItem = dlItemId ? receivedMap.get(dlItemId) : null;
+          var dlName = (dlItem && dlItem.name) || decodeURIComponent(dlBtn.getAttribute('download') || 'file');
+          var dlSize = (dlItem && dlItem.size) || 0;
+          if (dlHref) startTrackedDownload(dlHref, dlName, dlSize);
+          return;
+        }
 
         var row = e.target.closest('.recv-row');
         if (row) {
@@ -1343,6 +1718,7 @@
               type: 'file',
               id: f.id,
               name: f.name,
+              size: Number(f.size) || 0,
               sizeStr: f.sizeStr || '0 B',
               fromName: f.fromName || (f.fromId ? '手机' : '电脑'),
               at: atTime

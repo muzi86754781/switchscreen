@@ -159,7 +159,13 @@ let ddcError = '';
 let fileTransfers = [];
 let webShareTransfers = [];
 function addWebShareTransfer(item) {
-  webShareTransfers = [item, ...webShareTransfers.filter(t => t.id !== item.id)].slice(0, 50);
+  if (!item || !item.id) return;
+  const idx = webShareTransfers.findIndex(t => t.id === item.id);
+  if (idx >= 0) {
+    webShareTransfers[idx] = Object.assign({}, webShareTransfers[idx], item);
+  } else {
+    webShareTransfers = [item, ...webShareTransfers].slice(0, 50);
+  }
 }
 function removeWebShareTransfer(id) {
   webShareTransfers = webShareTransfers.filter(t => t.id !== id);

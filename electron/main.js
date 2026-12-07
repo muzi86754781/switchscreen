@@ -877,12 +877,16 @@ const promptResolvers = new Map();
 const promptQueue = [];
 let promptActiveId = '';
 let promptTimer = null;
+let progressOverlayTxId = '';
+let progressOverlayDismissedId = '';
+let progressHideTimer = null;
+let progressLastPushAt = 0;
 
 function createPromptWindow() {
   if (promptWin && !promptWin.isDestroyed()) return promptWin;
 
   const width = 380;
-  const height = 150;
+  const height = 164;
   const primaryDisplay = screen.getPrimaryDisplay();
   const { workArea } = primaryDisplay;
   const x = Math.round(workArea.x + workArea.width - width - 16);
@@ -959,7 +963,7 @@ function drainPromptQueue() {
         const primaryDisplay = screen.getPrimaryDisplay();
         const { workArea } = primaryDisplay;
         const x = Math.round(workArea.x + workArea.width - 380 - 16);
-        const y = Math.round(workArea.y + workArea.height - 150 - 16);
+        const y = Math.round(workArea.y + workArea.height - 164 - 16);
         pWin.setPosition(x, y);
       } catch {}
 
@@ -986,12 +990,102 @@ function drainPromptQueue() {
 
 function showDesktopPrompt(data) {
   return new Promise((resolve) => {
+    if (progressHideTimer) { clearTimeout(progressHideTimer); progressHideTimer = null; }
+    progressOverlayTxId = '';
     const id = 'p_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     const payload = Object.assign({}, data, { id });
     promptResolvers.set(id, resolve);
     promptQueue.push({ id, data: payload });
     drainPromptQueue();
   });
+}
+
+/** 电脑端后台悬浮进度条：大文件点击接收后，即使主窗口不在前台也能实时看到进度条与速率 */
+function updateDesktopTransferProgress(tx) {
+  if (!tx || !tx.id) return;
+  // 若当前有待确认的弹窗正在等待用户点「接收/取消」，绝不抢占覆盖
+  if (promptActiveId || promptQueue.length > 0) return;
+
+  const isActive = tx.status === 'receiving' || tx.status === 'sending';
+  const isDone = tx.status === 'done';
+  const isStopped = tx.status === 'canceled' || tx.status === 'failed' || tx.status === 'rejected';
+
+  if (isStopped) {
+    if (progressOverlayTxId === tx.id) {
+      progressOverlayTxId = '';
+      if (progressHideTimer) { clearTimeout(progressHideTimer); progressHideTimer = null; }
+      if (promptWin && !promptWin.isDestroyed()) promptWin.hide();
+    }
+    return;
+  }
+
+  // 用户手动点右上角 X 隐藏了当前这条进度窗，不再重复弹出
+  if (progressOverlayDismissedId === tx.id) return;
+
+  // 若主窗口正在前台聚焦且进度窗尚未显示，主界面本身就有实时进度条，无需重复弹桌面悬浮窗
+  if (!progressOverlayTxId && !isAppInBackground()) return;
+  // 如果还没显示过进度窗，只在真正传输中（receiving/sending）或大文件场景唤起，不在已完成的历史记录上误弹
+  if (!progressOverlayTxId && !isActive) return;
+
+  const now = Date.now();
+  if (isActive && now - progressLastPushAt < 100) return;
+  progressLastPushAt = now;
+
+  progressOverlayTxId = tx.id;
+  if (progressHideTimer) { clearTimeout(progressHideTimer); progressHideTimer = null; }
+
+  const size = Number(tx.size) || 0;
+  const doneBytes = isDone ? size : (Number(tx.done) || 0);
+  const percent = size > 0 ? Math.min(100, Math.round((doneBytes / size) * 100)) : (isDone ? 100 : 0);
+  const speedStr = isActive && Number(tx.speed) > 0 ? ` · ${fmtSize(tx.speed)}/s` : '';
+  const from = tx.peer ? (services.deviceInfo(tx.peer).name || tx.peer) : '局域网设备';
+  const title = isDone
+    ? (tx.dir === 'in' ? '✅ 文件接收完成' : '✅ 文件发送完成')
+    : (tx.dir === 'in' ? '📥 正在接收文件' : '📤 正在发送文件');
+  const meta = isDone
+    ? `共 ${fmtSize(size)} · 已保存到接收目录`
+    : `${fmtSize(doneBytes)} / ${fmtSize(size)}${speedStr}`;
+
+  const data = {
+    mode: 'progress',
+    txId: tx.id,
+    done: isDone,
+    percent,
+    title,
+    from,
+    main: tx.name || '文件',
+    meta,
+    path: tx.path || (Array.isArray(tx.saved) && tx.saved[0]) || ''
+  };
+
+  try {
+    const pWin = createPromptWindow();
+    const sendProg = () => {
+      if (!pWin || pWin.isDestroyed()) return;
+      try {
+        const primaryDisplay = screen.getPrimaryDisplay();
+        const { workArea } = primaryDisplay;
+        const x = Math.round(workArea.x + workArea.width - 380 - 16);
+        const y = Math.round(workArea.y + workArea.height - 164 - 16);
+        pWin.setPosition(x, y);
+      } catch {}
+      pWin.webContents.send('show-prompt', data);
+      if (!pWin.isVisible()) pWin.showInactive();
+      if (isDone) {
+        progressHideTimer = setTimeout(() => {
+          progressOverlayTxId = '';
+          if (promptWin && !promptWin.isDestroyed() && !promptActiveId) {
+            promptWin.hide();
+          }
+        }, 4000);
+      }
+    };
+    if (pWin.webContents.isLoading()) {
+      pWin.webContents.once('did-finish-load', sendProg);
+    } else {
+      sendProg();
+    }
+  } catch {}
 }
 
 function notifyIncoming(title, body) {
@@ -1097,6 +1191,49 @@ function showIncomingText(payload) {
 function registerIpc() {
   ipcMain.on('prompt-response', (_event, { id, accept }) => {
     finishActivePrompt(id, !!accept);
+  });
+
+  ipcMain.on('prompt-progress-hide', () => {
+    if (progressHideTimer) { clearTimeout(progressHideTimer); progressHideTimer = null; }
+    if (progressOverlayTxId) progressOverlayDismissedId = progressOverlayTxId;
+    progressOverlayTxId = '';
+    if (promptWin && !promptWin.isDestroyed() && !promptActiveId) {
+      promptWin.hide();
+    }
+  });
+
+  ipcMain.on('prompt-progress-cancel', (_event, { txId } = {}) => {
+    const targetId = txId || progressOverlayTxId;
+    if (targetId) {
+      if (webShare && typeof webShare.cancelTransfer === 'function') webShare.cancelTransfer(targetId);
+      if (peer && typeof peer.cancelTransfer === 'function') peer.cancelTransfer(targetId);
+    }
+    progressOverlayTxId = '';
+    if (promptWin && !promptWin.isDestroyed() && !promptActiveId) {
+      promptWin.hide();
+    }
+    broadcastState();
+  });
+
+  ipcMain.on('prompt-open-folder', (_event, { path: fp } = {}) => {
+    if (fp) {
+      try { shell.showItemInFolder(fp); } catch {}
+    } else {
+      const dir = (services.cfg.ui && services.cfg.ui.receiveDir) || services.defaultReceiveDir();
+      try { shell.openPath(dir); } catch {}
+    }
+    progressOverlayTxId = '';
+    if (promptWin && !promptWin.isDestroyed() && !promptActiveId) {
+      promptWin.hide();
+    }
+  });
+
+  ipcMain.on('prompt-open-main', () => {
+    progressOverlayTxId = '';
+    if (promptWin && !promptWin.isDestroyed() && !promptActiveId) {
+      promptWin.hide();
+    }
+    showWindow();
   });
 
   ipcMain.handle('state:get', () => services.getState());
@@ -1346,6 +1483,7 @@ function registerIpc() {
   ipcMain.handle('files:send-paths', (_e, { paths, targets } = {}) => sendPaths(paths || [], targets));
 
   ipcMain.handle('files:cancel', (_e, id) => {
+    if (webShare && typeof webShare.cancelTransfer === 'function') webShare.cancelTransfer(id);
     if (peer) peer.cancelTransfer(id);
     services.pushStatus('已取消传输', 'info');
     return services.getState();
@@ -1683,7 +1821,10 @@ app.whenReady().then(() => {
 
   try {
     services.setWebShareGetter(() => webShare.getShareInfo());
-    webShare.init(services, () => broadcastState(), notifyIncoming, askIncoming, showIncomingText);
+    webShare.init(services, () => broadcastState(), notifyIncoming, askIncoming, showIncomingText, {
+      broadcastThrottled: () => broadcastStateThrottled(),
+      onTransferProgress: (tx) => updateDesktopTransferProgress(tx)
+    });
   } catch (e) {
     logger.warn('WEB-SHARE', `Init web-share error: ${e.message}`);
   }
@@ -1773,7 +1914,19 @@ app.whenReady().then(() => {
       onWakeMonitorRequest: (info) => {
         Promise.resolve(services.onRemoteWakeMonitor(info)).catch(() => {});
       },
-      onFileUpdate: (list) => { services.onFileUpdate(list); broadcastStateThrottled(); },
+      onFileUpdate: (list) => {
+        services.onFileUpdate(list);
+        broadcastStateThrottled();
+        if (Array.isArray(list) && list.length) {
+          const activeTx = list.find((t) => t.status === 'receiving' || t.status === 'sending');
+          if (activeTx) {
+            updateDesktopTransferProgress(activeTx);
+          } else if (progressOverlayTxId) {
+            const finishedTx = list.find((t) => t.id === progressOverlayTxId);
+            if (finishedTx) updateDesktopTransferProgress(finishedTx);
+          }
+        }
+      },
       // 收到文件前询问：接收 / 取消
       onAskIncoming: (payload, isAuto) => askIncoming(payload, isAuto),
       // 收到文本：直接弹窗展示并发拷贝按钮

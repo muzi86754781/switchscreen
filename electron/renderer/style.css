@@ -1065,10 +1065,18 @@ textarea.input {
   background: rgba(255, 255, 255, 0.08);
 }
 .tx-size { margin-left: auto; flex: 0 0 auto; color: var(--text-3); font-size: 11px; }
+.tx.is-active {
+  border-color: rgba(91, 140, 240, 0.42);
+  background: rgba(24, 34, 56, 0.72);
+}
+.tx.is-active .tx-state {
+  color: #93c5fd;
+  font-weight: 500;
+}
 .tx-bar {
-  height: 5px;
+  height: 7px;
   border-radius: 99px;
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.1);
   margin: 8px 0 6px;
   overflow: hidden;
 }
@@ -1076,8 +1084,11 @@ textarea.input {
   display: block;
   height: 100%;
   border-radius: 99px;
-  background: linear-gradient(90deg, #5b8cf0, #9cc0ff);
-  transition: width 0.2s;
+  background: linear-gradient(90deg, #3b82f6, #60a5fa, #93c5fd);
+  transition: width 0.14s linear;
+}
+.tx.is-active .tx-bar i {
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.55);
 }
 .tx.done .tx-bar i { background: linear-gradient(90deg, #4fbf75, #8fe0a1); }
 .tx.failed .tx-bar i { background: #d76a6a; }
